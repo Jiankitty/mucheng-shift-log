@@ -284,6 +284,7 @@ for (let hour = 0; hour < 24; hour++) {
 }
 field('slot').value = now.getHours();
 const formatVotes = task => Math.round(task * 1000).toLocaleString('zh-CN') + ' 票';
+const formatTask = task => Number(task).toLocaleString('zh-CN', { useGrouping: false, minimumFractionDigits: 1, maximumFractionDigits: 3 });
 
 const database = { url: 'https://sreszlsmmhtmnpadumek.supabase.co', key: 'sb_publishable_eNtC6fBUobgPzLdwg7v1fQ_iLYC_vz_' };
 let requestNumber = 0;
@@ -374,7 +375,7 @@ function render(records) {
   field('history').replaceChildren(...matches.map(record => {
     const item = document.createElement('li');
     const details = document.createElement('span');
-    details.textContent = record.day + '　' + range(record.hour) + '　任务 ' + record.task + '（' + formatVotes(record.task) + '）';
+    details.textContent = record.day + '　' + range(record.hour) + '　任务 ' + formatTask(record.task) + '（' + formatVotes(record.task) + '）';
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'delete-record';
@@ -523,6 +524,7 @@ window.addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 15000);
 </script>
+
 
 
 
