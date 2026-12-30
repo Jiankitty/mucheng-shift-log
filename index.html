@@ -211,6 +211,9 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   #history li{flex-wrap:wrap;gap:8px}
   #history .record-actions{margin-left:auto}
 }
+#sync-status{grid-column:1/-1;margin:0;color:#713215}
+#sync-status:empty{display:none}
+#sync-status:empty,#login-status:empty,#editor-login[hidden],.history-panel .folder-tabs #open-entry[hidden]{display:none}
 </style>
 <div class="page-citrus" aria-hidden="true">
   <span class="citrus-float page-orange-one"></span>
@@ -247,9 +250,10 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 <div class="entry-dialog-actions"><button id="close-entry" type="button">取消</button><button type="submit" form="entry">保存排档</button></div></section>
 <section id="month-panel" class="history-card" role="tabpanel" aria-labelledby="month-tab">
 <h2 id="history-title">每月排档</h2>
+<p id="sync-status" role="status"></p>
 <span class="entry-mascot"><img src="./IMG_6115.jpg" alt="抱着橙子的橙子小人物"></span>
 <div class="month"><label>月份<input id="month" type="month" required></label><div><strong id="count">0</strong> 档</div></div>
-<p id="empty">这个月还沒有排档记录。</p>
+<p id="empty">这个月还没有排档记录。</p>
 <ul id="history"></ul>
 </section>
 </div></main>
@@ -271,7 +275,7 @@ const field = id => document.getElementById(id);
 const pad = number => String(number).padStart(2, '0');
 const time = hour => pad(hour) + ':00';
 const range = hour => time(hour) + '–' + time((hour + 1) % 24) + (hour === 23 ? '（隔日）' : '');
-const key = 'hourly-shifts-v1';
+
 const now = new Date();
 field('day').value = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join('-');
 field('month').value = field('day').value.slice(0, 7);
@@ -281,8 +285,68 @@ for (let hour = 0; hour < 24; hour++) {
 field('slot').value = now.getHours();
 const formatVotes = task => Math.round(task * 1000).toLocaleString('zh-CN') + ' 票';
 
-function readRecords() {
-  return JSON.parse(localStorage.getItem(key) || '[]');
+const database = { url: 'https://sreszlsmmhtmnpadumek.supabase.co', key: 'sb_publishable_eNtC6fBUobgPzLdwg7v1fQ_iLYC_vz_' };
+let requestNumber = 0;
+let recordSignature = null;
+
+async function databaseRequest(path, { method = 'GET', body } = {}) {
+  const headers = { apikey: database.key };
+  if (body) headers['Content-Type'] = 'application/json';
+  if (method !== 'GET') headers.Prefer = 'return=representation';
+  const response = await fetch(database.url + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error('Database request failed');
+    error.status = response.status;
+    error.code = data && data.code;
+    throw error;
+  }
+  return data;
+}
+
+function recordFilter(record) {
+  return '?day=eq.' + encodeURIComponent(record.day) +
+    '&hour=eq.' + encodeURIComponent(record.hour) +
+    '&task=eq.' + encodeURIComponent(record.task);
+}
+
+async function changeRecord(method, record, body) {
+  const result = await databaseRequest('/rest/v1/shifts' + (record ? recordFilter(record) : ''), { method, body });
+  if (!Array.isArray(result) || result.length !== 1) {
+    const error = new Error('Record changed');
+    error.code = 'STALE_RECORD';
+    throw error;
+  }
+}
+
+async function refresh() {
+  const currentRequest = ++requestNumber;
+  const month = field('month').value;
+  if (!/^\d{4}-\d{2}$/.test(month)) return;
+  const [year, monthNumber] = month.split('-').map(Number);
+  const nextMonth = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+  try {
+    const rows = await databaseRequest('/rest/v1/shifts?select=day,hour,task&day=gte.' +
+      month + '-01&day=lt.' + nextMonth + '&order=day.desc,hour.desc&limit=1000');
+    if (currentRequest !== requestNumber) return;
+    const signature = JSON.stringify([month, rows]);
+    if (signature !== recordSignature) {
+      render(rows);
+      recordSignature = signature;
+    }
+    field('sync-status').textContent = '';
+  } catch (error) {
+    if (currentRequest !== requestNumber) return;
+    if (recordSignature === null || JSON.parse(recordSignature)[0] !== month) {
+      field('count').textContent = '—';
+      field('empty').hidden = true;
+      field('history').replaceChildren();
+      recordSignature = null;
+    }
+    field('sync-status').textContent = '暂时无法连接共用记录。';
+  }
 }
 
 let savedTimer;
@@ -334,13 +398,7 @@ function render(records) {
   }));
 }
 
-function refresh() {
-  try {
-    render(readRecords());
-  } catch (error) {
-    showStatus('无法读取这个浏览器的排档记录。');
-  }
-}
+
 
 field('task').addEventListener('input', () => {
   const task = field('task');
@@ -372,19 +430,22 @@ function openDelete(record) {
 }
 field('cancel-delete').addEventListener('click', () => deleteDialog.close());
 deleteDialog.addEventListener('close', () => { pendingDelete = null; });
-field('confirm-delete').addEventListener('click', () => {
+field('confirm-delete').addEventListener('click', async () => {
   if (!pendingDelete) return;
+  const button = field('confirm-delete');
+  button.disabled = true;
   try {
-    const remaining = readRecords().filter(record =>
-      record.day !== pendingDelete.day || record.hour !== pendingDelete.hour);
-    localStorage.setItem(key, JSON.stringify(remaining));
+    await changeRecord('DELETE', pendingDelete);
     deleteDialog.close();
-    render(remaining);
+    await refresh();
     field('month-tab').focus();
     showSaved('已删除排档。');
-
   } catch (error) {
-    field('delete-description').textContent = '删除失败，请确认浏览器允许保存数据。';
+    field('delete-description').textContent = error.code === 'STALE_RECORD'
+      ? '这条记录已更改，请关闭后重新选择。' : '删除失败，请检查网络或重新登录。';
+    refresh();
+  } finally {
+    button.disabled = false;
   }
 });
 const editDialog = field('edit-dialog');
@@ -433,41 +494,39 @@ field('close-entry').addEventListener('click', () => {
   selectTab(tabs[0]);
   tabs[0].focus();
 });
-field('entry').addEventListener('submit', event => {
+field('entry').addEventListener('submit', async event => {
   event.preventDefault();
   const day = field('day').value;
   const hour = Number(field('slot').value);
+  const previous = editingRecord;
+  const button = document.querySelector('button[form="entry"]');
+  button.disabled = true;
   try {
-    const records = readRecords();
-    const index = editingRecord ? records.findIndex(record =>
-      record.day === editingRecord.day && record.hour === editingRecord.hour) : -1;
-    if (editingRecord && index === -1) {
-      showStatus('这条排档记录已不存在。');
-      return;
-    }
-    if (records.some((record, position) => position !== index && record.day === day && record.hour === hour)) {
-      showStatus('这个日期和时段已经有排档记录。');
-      return;
-    }
-    const updated = { day, hour, task: field('task').value };
-    if (editingRecord) records[index] = updated;
-    else records.push(updated);
-    localStorage.setItem(key, JSON.stringify(records));
+    await changeRecord(previous ? 'PATCH' : 'POST', previous, { day, hour, task: field('task').value });
     field('month').value = day.slice(0, 7);
-    render(records);
-    field('task').value = '';
-    field('votes').textContent = '1.0 = 1,000 票';
     if (editDialog.open) editDialog.close();
     else selectTab(tabs[0]);
+    await refresh();
     tabs[0].focus();
-    showSaved(editingRecord ? '已更新排档。' : '已保存排档。');
-    editingRecord = null;
+    showSaved(previous ? '已更新排档。' : '已保存排档。');
   } catch (error) {
-    showStatus('保存失败，请确认浏览器允许保存数据。');
+    showStatus(error.code === '23505' ? '这个日期和时段已经有排档记录。' :
+      error.code === 'STALE_RECORD' ? '这条记录已更改，请重新打开编辑。' :
+      '保存失败，请检查网络或重新登录。');
+  } finally {
+    button.disabled = false;
   }
 });
+
 refresh();
+window.addEventListener('focus', refresh);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 15000);
 </script>
+
+
+
+
 
 
 
