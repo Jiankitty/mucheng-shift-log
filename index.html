@@ -459,7 +459,7 @@ function fillEntry(record) {
   const today = [current.getFullYear(), pad(current.getMonth() + 1), pad(current.getDate())].join('-');
   field('day').value = record ? record.day : today;
   field('slot').value = record ? record.hour : current.getHours();
-  field('task').value = record ? record.task : '';
+  field('task').value = record ? formatTask(record.task) : '';
   field('votes').textContent = record ? '= ' + formatVotes(Number(record.task)) : '1.0 = 1,000 票';
   showStatus('');
 }
@@ -524,6 +524,7 @@ window.addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 15000);
 </script>
+
 
 
 
